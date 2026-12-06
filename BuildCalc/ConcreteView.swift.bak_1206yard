@@ -1,0 +1,112 @@
+import SwiftUI
+
+// 12-06 v1.1 混凝土：独立页（不进历史记录，避免改 Records 结构），边输边算，结果可分享成文字
+struct ConcreteView: View {
+    let system: UnitSystem
+    @State private var length = ""
+    @State private var width = ""
+    @State private var thickness = ""
+    @State private var waste = "5"
+    @State private var bag: ConcreteBag?
+    @FocusState private var focused: String?
+
+    private var bags: [ConcreteBag] { ConcreteBag.allCases.filter { $0.system == system } }
+    private var chosenBag: ConcreteBag { bag.flatMap { bags.contains($0) ? $0 : nil } ?? (system == .metric ? .kg25 : .lb80) }
+
+    private func value(_ text: String) -> InputValue { InputValue(text: text, system: system) }
+
+    /// 厚度不写单位时默认英寸/厘米（板厚习惯），写了单位（' " ft in cm mm m）就照写的算
+    private var thicknessText: String {
+        let source = MaterialMath.normalized(thickness)
+        if source.range(of: #"[a-z'\"]"#, options: .regularExpression) != nil { return thickness }
+        return thickness + (system == .metric ? " cm" : " in")
+    }
+
+    private var computed: Result<ConcreteResult, FieldIssue>? {
+        guard !length.isEmpty, !width.isEmpty, !thickness.isEmpty else { return nil }
+        do {
+            return .success(try ConcreteMath.calculate(length: value(length), width: value(width),
+                                                       thickness: value(thicknessText),
+                                                       waste: value(waste.isEmpty ? "0" : waste), bag: chosenBag))
+        } catch let issue as FieldIssue { return .failure(issue) }
+        catch { return .failure(FieldIssue(field: .length, reason: .invalid)) }
+    }
+
+    private func bagTitle(_ option: ConcreteBag) -> String {
+        switch option {
+        case .lb40: return "40 lb"
+        case .lb60: return "60 lb"
+        case .lb80: return "80 lb"
+        case .kg25: return "25 kg"
+        case .kg40: return "40 kg"
+        }
+    }
+
+    private func volumeText(_ r: ConcreteResult) -> String {
+        system == .metric ? L.f("value.unit", L.number(r.cubicMeters, digits: 3), "m³")
+            : L.f("value.unit", L.number(r.cubicYards, digits: 2), "yd³") + "  (" + L.f("value.unit", L.number(r.cubicFeet, digits: 1), "ft³") + ")"
+    }
+
+    private func shareText(_ r: ConcreteResult) -> String {
+        L.f("concrete.share", length, width, thickness, waste.isEmpty ? "0" : waste, volumeText(r), String(r.bags), bagTitle(chosenBag))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                input("field.length", text: $length, id: "concrete.length", unit: system.lengthUnit.rawValue)
+                input("field.width", text: $width, id: "concrete.width", unit: system.lengthUnit.rawValue)
+            }
+            HStack(alignment: .top, spacing: 8) {
+                input("concrete.thickness", text: $thickness, id: "concrete.thickness", unit: system == .metric ? "cm" : "in")
+                input("field.waste", text: $waste, id: "concrete.waste", unit: "%")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L.t("concrete.bag")).font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+                HStack(spacing: 6) {
+                    ForEach(bags, id: \.self) { option in
+                        Button { bag = option } label: {
+                            Text(bagTitle(option)).font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 40)
+                                .foregroundStyle(chosenBag == option ? Palette.white : Palette.green)
+                                .background(chosenBag == option ? Palette.green : Palette.tint, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain).accessibilityIdentifier("concrete.bag." + option.rawValue)
+                        .accessibilityAddTraits(chosenBag == option ? .isSelected : [])
+                    }
+                }
+            }.modifier(PanelStyle())
+            switch computed {
+            case .success(let r):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L.t("concrete.volume")).font(.subheadline.bold())
+                    Text(volumeText(r)).font(.title2.bold().monospacedDigit()).accessibilityIdentifier("concrete.result.volume")
+                    Text(L.f("concrete.bags", String(r.bags), bagTitle(chosenBag))).font(.title3.bold())
+                        .foregroundStyle(Palette.green).accessibilityIdentifier("concrete.result.bags")
+                    Text(L.t("concrete.note")).font(.footnote).foregroundStyle(Palette.muted)
+                    ShareLink(item: shareText(r)) { Label(L.t("action.share"), systemImage: "square.and.arrow.up") }
+                        .buttonStyle(PrimaryStyle()).accessibilityIdentifier("concrete.share")
+                }.modifier(PanelStyle())
+            case .failure:
+                Text(L.t("error.invalid")).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("concrete.error")
+            case nil:
+                Text(L.t("concrete.hint")).font(.footnote).foregroundStyle(Palette.muted)
+            }
+        }
+        .onChange(of: system) { _, _ in bag = nil }
+    }
+
+    private func input(_ title: String, text: Binding<String>, id: String, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L.t(title)).font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                TextField("", text: text)
+                    .font(.body.monospacedDigit().weight(.semibold))
+                    .keyboardType(system == .imperial && id != "concrete.waste" ? .numbersAndPunctuation : .decimalPad)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focused, equals: id)
+                    .accessibilityLabel(L.t(title)).accessibilityIdentifier(id)
+                Text(unit).font(.caption2).foregroundStyle(Palette.muted)
+            }
+        }.modifier(PanelStyle())
+    }
+}
